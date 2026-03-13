@@ -1,0 +1,118 @@
+name: iOS CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+jobs:
+  test:
+    name: Run Tests
+    runs-on: macos-latest
+    
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.0'
+          bundler-cache: true
+      
+      - name: Install dependencies
+        run: |
+          gem install fastlane
+          cd fastlane && bundle install && cd ..
+      
+      - name: Run Unit Tests
+        run: |
+          fastlane test
+      
+      - name: Upload Coverage Reports
+        uses: codecov/codecov-action@v3
+        with:
+          files: ./coverage.xml
+
+  build:
+    name: Build & Archive
+    runs-on: macos-latest
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Install Certificates
+        run: |
+          echo "${{ secrets.CERTIFICATES_P12 }}" | base64 -d > Certificates.p12
+          security create-keychain -p "${{ secrets.KEYCHAIN_PASSWORD }}" build.keychain
+          security unlock-keychain -p "${{ secrets.KEYCHAIN_PASSWORD }}" build.keychain
+          security import Certificates.p12 \
+            -k build.keychain \
+            -P "${{ secrets.CERT_PASSWORD }}" \
+            -T /usr/bin/codesign
+          security set-key-partition-list \
+            -S apple-tool:,apple: \
+            -k "${{ secrets.KEYCHAIN_PASSWORD }}" \
+            build.keychain
+      
+      - name: Install Provisioning Profile
+        run: |
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          echo "${{ secrets.PROVISIONING_PROFILE }}" | base64 -d > ~/Library/MobileDevice/Provisioning\ Profiles/Profile.mobileprovision
+      
+      - name: Build Archive
+        run: |
+          fastlane build_for_testflight
+      
+      - name: Upload to TestFlight
+        if: success()
+        run: |
+          fastlane upload_to_testflight
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_KEY_ISSUER }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.APP_STORE_KEY }}
+
+  deploy:
+    name: Deploy to App Store
+    runs-on: macos-latest
+    needs: build
+    if: github.ref == 'refs/heads/main' && startsWith(github.ref, 'refs/tags/')
+    
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Deploy to App Store
+        run: |
+          fastlane deploy_to_appstore
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_KEY_ISSUER }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.APP_STORE_KEY }}
+
+  notify:
+    name: Notify Slack
+    runs-on: macos-latest
+    needs: [ test, build ]
+    if: always()
+    
+    steps:
+      - name: Slack Notification
+        uses: slackapi/slack-github-action@v1
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK }}
+          payload: |
+            {
+              "text": "iOS Build ${{ job.status }}",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*iOS CI/CD Pipeline*\nStatus: ${{ job.status }}\nCommit: ${{ github.sha }}\nBranch: ${{ github.ref }}"
+                  }
+                }
+              ]
+            }

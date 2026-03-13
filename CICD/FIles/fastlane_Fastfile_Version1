@@ -1,0 +1,124 @@
+default_platform(:ios)
+
+platform :ios do
+  
+  # Lane 1: Run Unit Tests
+  lane :test do
+    setup_ci if is_ci
+    
+    run_tests(
+      workspace: "MyApp.xcworkspace",
+      scheme: "MyApp",
+      devices: ["iPhone 15"],
+      configuration: "Debug",
+      code_coverage: true,
+      derived_data_path: "build",
+      output_directory: "build/test-results",
+      output_types: "junit",
+      clean: true
+    )
+  end
+  
+  # Lane 2: Build for TestFlight
+  lane :build_for_testflight do
+    setup_ci if is_ci
+    
+    # Match certificates & provisioning profiles
+    match(
+      type: "appstore",
+      readonly: is_ci,
+      git_url: "https://github.com/yourorg/certificates.git"
+    )
+    
+    # Build
+    build_app(
+      workspace: "MyApp.xcworkspace",
+      scheme: "MyApp",
+      configuration: "Release",
+      output_directory: "build/ipa",
+      output_name: "MyApp.ipa",
+      derived_data_path: "build",
+      destination: "generic/platform=iOS",
+      export_method: "app-store",
+      code_signing_identity: "Apple Distribution",
+      provisioning_profile_specifier: "match AppStore com.yourcompany.appname",
+      upload_bitcode: false,
+      strip_swift_symbols: true
+    )
+    
+    # Optional: Analyze with SonarQube
+    sh("sonar-scanner -Dsonar.projectKey=myapp")
+  end
+  
+  # Lane 3: Upload to TestFlight
+  lane :upload_to_testflight do
+    api_key = app_store_connect_api_key(
+      key_id: ENV["APP_STORE_CONNECT_API_KEY_ID"],
+      issuer_id: ENV["APP_STORE_CONNECT_API_KEY_ISSUER_ID"],
+      key_content: ENV["APP_STORE_CONNECT_API_KEY_KEY"],
+      in_house: false
+    )
+    
+    upload_to_testflight(
+      api_key: api_key,
+      ipa: "build/ipa/MyApp.ipa",
+      skip_waiting_for_build_processing: false,
+      distribute_external: false
+    )
+    
+    # Notify team
+    slack(
+      message: "✅ Build uploaded to TestFlight",
+      success: true,
+      slack_url: ENV["SLACK_WEBHOOK"]
+    )
+  end
+  
+  # Lane 4: Deploy to App Store
+  lane :deploy_to_appstore do
+    api_key = app_store_connect_api_key(
+      key_id: ENV["APP_STORE_CONNECT_API_KEY_ID"],
+      issuer_id: ENV["APP_STORE_CONNECT_API_KEY_ISSUER_ID"],
+      key_content: ENV["APP_STORE_CONNECT_API_KEY_KEY"],
+      in_house: false
+    )
+    
+    deliver(
+      api_key: api_key,
+      ipa: "build/ipa/MyApp.ipa",
+      skip_screenshots: true,
+      skip_metadata: false,
+      skip_app_rating_request: true,
+      force: true,
+      submit_for_review: true,
+      automatic_release: true
+    )
+    
+    slack(
+      message: "🚀 App deployed to App Store",
+      success: true
+    )
+  end
+  
+  # Lane 5: Lint & Code Quality
+  lane :lint do
+    # SwiftLint
+    swiftlint(
+      mode: :lint,
+      ignore_exit_status: false,
+      strict: true
+    )
+    
+    # Code metrics
+    sh("swiftformat --lint MyApp --check")
+  end
+  
+  # Lane 6: Complete CI/CD Pipeline
+  lane :ci do
+    lint
+    test
+    build_for_testflight
+    upload_to_testflight
+  end
+
+end

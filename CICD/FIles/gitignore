@@ -1,0 +1,26 @@
+# Build artifacts
+Build/
+DerivedData/
+*.xcarchive
+
+# CocoaPods
+Pods/
+Podfile.lock
+
+# Xcode
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+xcuserdata/
+
+# Secrets
+Certificates/
+Profiles/
+*.p12
+*.mobileprovision
+.env
+
+# Dependencies
+.swiftpm/
+
+# Misc
+.DS_Store
